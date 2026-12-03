@@ -22,6 +22,8 @@ namespace CLCore.Patching
     /// </summary>
     public static class ClientPaths
     {
+        internal const string InstallLockName = ".eapatch-lock";
+
         /// <summary>
         /// True if <paramref name="path"/> is a manifest path this tool will
         /// write. On false, <paramref name="problem"/> says which rule failed, in
@@ -113,8 +115,8 @@ namespace CLCore.Patching
                 if (!files.Add(path) || directories.Contains(path))
                     throw new InvalidDataException("Patch destinations overlap in the client folder: " + path + ".");
 
-                if (path.Equals(ClientPatcher.InstallLockName, StringComparison.OrdinalIgnoreCase)
-                    || path.StartsWith(ClientPatcher.InstallLockName + "/", StringComparison.OrdinalIgnoreCase))
+                if (path.Equals(InstallLockName, StringComparison.OrdinalIgnoreCase)
+                    || path.StartsWith(InstallLockName + "/", StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("The launcher reserves the patch lock path: " + path + ".");
 
                 foreach (string segment in path.Split('/'))

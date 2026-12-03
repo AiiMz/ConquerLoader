@@ -82,7 +82,6 @@ namespace CLCore.Patching
         public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(60);
         public const string FullCheckVariable = "CONQUERLOADER_FULL_PATCH_CHECK";
         private const int DownloadWorkers = 4;
-        internal const string InstallLockName = ".eapatch-lock";
 
         private static readonly ConcurrentDictionary<string, HashSet<string>> PendingPluginReloads
             = new ConcurrentDictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
@@ -145,7 +144,7 @@ namespace CLCore.Patching
             FileStream installLock;
             try
             {
-                installLock = new FileStream(Path.Combine(clientRoot, InstallLockName),
+                installLock = new FileStream(Path.Combine(clientRoot, ClientPaths.InstallLockName),
                     FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
