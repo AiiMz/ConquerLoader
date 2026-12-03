@@ -32,7 +32,9 @@
     <Compile Include="Patching\LegacyLauncher.cs" />
     <Compile Include="Patching\Manifest.cs" />
     <Compile Include="Patching\ManifestReader.cs" />
+    <Compile Include="Patching\PatchLocalState.cs" />
     <Compile Include="Patching\PatchPlanner.cs" />
+    <Compile Include="Patching\VerifiedPatchFiles.cs" />
     <Compile Include="Patching\PatchServer.cs" />
     <Compile Include="Patching\SelfUpdate.cs" />
     <Compile Include="PluginSystem\IPreLaunchPlugin.cs" />

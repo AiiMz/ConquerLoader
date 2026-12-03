@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 
 namespace CLCore.Patching
 {
@@ -96,6 +97,41 @@ namespace CLCore.Patching
             }
 
             return true;
+        }
+
+        // Remote names are case-sensitive, but ordinary Windows install paths
+        // are not. Independent download workers need disjoint destinations,
+        // including each destination's staged and moved-aside filenames.
+        internal static void ValidateInstallPaths(Manifest manifest)
+        {
+            var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (ManifestFile entry in manifest.Files)
+            {
+                string path = entry.Path;
+                if (!files.Add(path) || directories.Contains(path))
+                    throw new InvalidDataException("Patch destinations overlap in the client folder: " + path + ".");
+
+                if (path.Equals(ClientPatcher.InstallLockName, StringComparison.OrdinalIgnoreCase)
+                    || path.StartsWith(ClientPatcher.InstallLockName + "/", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("The launcher reserves the patch lock path: " + path + ".");
+
+                foreach (string segment in path.Split('/'))
+                {
+                    if (segment.EndsWith(FileInstaller.PartialSuffix, StringComparison.OrdinalIgnoreCase)
+                        || segment.EndsWith(FileInstaller.MovedAsideSuffix, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("The launcher reserves this patch staging path: " + path + ".");
+                }
+
+                for (int separator = path.LastIndexOf('/'); separator >= 0; separator = path.LastIndexOf('/', separator - 1))
+                {
+                    string directory = path.Substring(0, separator);
+                    if (!directories.Add(directory)) break;
+                    if (files.Contains(directory))
+                        throw new InvalidDataException("Patch destinations overlap in the client folder: " + path + ".");
+                }
+            }
         }
 
         /// <summary>

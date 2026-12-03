@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
@@ -42,61 +43,39 @@ namespace CLCore.Patching
 
         public static void Install(string clientRoot, ManifestFile entry, Stream content, Action<long> progress, Action<string> status)
         {
-            string destination = ClientPaths.Resolve(clientRoot, entry.Path);
-
-            // Whatever a previous update moved aside for this path is normally free
-            // by now; clear it before possibly needing the name again.
-            SweepMovedAside(destination);
-
             string partial = Stage(clientRoot, entry, content, progress, status);
+            InstallStaged(clientRoot, entry, partial, status);
+        }
 
+        internal static void InstallStaged(string clientRoot, ManifestFile entry, string partial, Action<string> status)
+        {
             try
             {
+                string destination = ClientPaths.Resolve(clientRoot, entry.Path);
+                SweepMovedAside(destination);
                 status?.Invoke("Installing: " + entry.Path);
-                // File.Move has no overwrite overload on .NET Framework, so the
-                // destination is removed first. That is a window in which the
-                // file does not exist - acceptable because the client is not
-                // running yet (this is a PRE-launch step) and because the
-                // alternative, copying over the original in place, is the
-                // half-written file this whole class exists to avoid.
-                string movedAside = null;
-
-                if (File.Exists(destination))
-                {
-                    try
-                    {
-                        File.Delete(destination);
-                    }
-                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
-                    {
-                        // IN USE IS NOT BROKEN. A DLL or exe mapped by a running
-                        // process cannot be deleted ("access denied") but CAN be
-                        // renamed - the same property SelfUpdate relies on. The
-                        // routine causes are a second client already running
-                        // (Conquer.exe, the injected GarmentMotionHook.dll) and a
-                        // plugin the loader itself has loaded. The process holding
-                        // the old bytes keeps them; the next start gets the new
-                        // file, and the moved-aside one is swept later.
-                        movedAside = ChooseMovedAsideName(destination);
-                        File.Move(destination, movedAside);
-                    }
-                }
 
                 try
                 {
-                    File.Move(partial, destination);
+                    File.Move(partial, destination, overwrite: true);
                 }
-                catch (Exception)
+                catch (Exception ex) when ((ex is IOException || ex is UnauthorizedAccessException) && File.Exists(destination))
                 {
-                    // Put the original back rather than leave nothing at its name.
-                    if (movedAside != null)
+                    // A process may have an executable mapped. Rename its old image
+                    // out of the way, then restore it if moving the new image fails.
+                    string movedAside = ChooseMovedAsideName(destination);
+                    File.Move(destination, movedAside);
+                    try
+                    {
+                        File.Move(partial, destination);
+                    }
+                    catch
                     {
                         try { File.Move(movedAside, destination); }
                         catch (IOException) { }
                         catch (UnauthorizedAccessException) { }
+                        throw;
                     }
-
-                    throw;
                 }
             }
             finally
@@ -170,6 +149,11 @@ namespace CLCore.Patching
 
         public static string Stage(string clientRoot, ManifestFile entry, Stream content, Action<long> progress, Action<string> status)
         {
+            return Stage(clientRoot, entry, content.Read, progress, status);
+        }
+
+        internal static string Stage(string clientRoot, ManifestFile entry, Func<byte[], int, int, int> read, Action<long> progress, Action<string> status)
+        {
             string destination = ClientPaths.Resolve(clientRoot, entry.Path);
             string directory = Path.GetDirectoryName(destination);
 
@@ -188,28 +172,31 @@ namespace CLCore.Patching
                 using (FileStream file = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None))
                 using (CryptoStream hashing = new CryptoStream(file, sha, CryptoStreamMode.Write))
                 {
-                    if (progress == null)
+                    byte[] buffer = ArrayPool<byte>.Shared.Rent(81920);
+                    long received = 0;
+                    try
                     {
-                        content.CopyTo(hashing);
-                    }
-                    else
-                    {
-                        byte[] buffer = new byte[81920];
-                        long received = 0;
-                        Stopwatch reporting = Stopwatch.StartNew();
-                        progress(0);
+                        Stopwatch reporting = progress == null ? null : Stopwatch.StartNew();
+                        progress?.Invoke(0);
                         int count;
-                        while ((count = content.Read(buffer, 0, buffer.Length)) > 0)
+                        while ((count = read(buffer, 0, buffer.Length)) > 0)
                         {
-                            hashing.Write(buffer, 0, count);
                             received += count;
-                            if (reporting.ElapsedMilliseconds >= 100)
+                            if (received > entry.Size)
+                                throw new InvalidDataException(entry.Path + ": received more than the expected " + entry.Size + " bytes.");
+
+                            hashing.Write(buffer, 0, count);
+                            if (reporting != null && reporting.ElapsedMilliseconds >= 100)
                             {
                                 progress(received);
                                 reporting.Restart();
                             }
                         }
-                        progress(received);
+                        progress?.Invoke(received);
+                    }
+                    finally
+                    {
+                        ArrayPool<byte>.Shared.Return(buffer);
                     }
                     status?.Invoke("Verifying: " + entry.Path);
                     hashing.FlushFinalBlock();

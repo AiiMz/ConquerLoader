@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
+using System.Threading.Tasks;
 
 namespace CLCore.Patching
 {
@@ -78,6 +80,12 @@ namespace CLCore.Patching
         /// black-holed connection does not look like a hung launcher.
         /// </summary>
         public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(60);
+        public const string FullCheckVariable = "CONQUERLOADER_FULL_PATCH_CHECK";
+        private const int DownloadWorkers = 4;
+        internal const string InstallLockName = ".eapatch-lock";
+
+        private static readonly ConcurrentDictionary<string, HashSet<string>> PendingPluginReloads
+            = new ConcurrentDictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
         /// Checks <paramref name="clientRoot"/> against the patch layer at
@@ -109,6 +117,12 @@ namespace CLCore.Patching
         /// <summary>Reports player-facing patch activity independently of the log and percentage.</summary>
         public static PatchOutcome Run(string clientRoot, Uri baseUrl, TimeSpan timeout, Action<string> log, Action<int, int> progress, string runningImagePath, Action<string> status)
         {
+            return Run(clientRoot, baseUrl, timeout, log, progress, runningImagePath, status, null);
+        }
+
+        internal static PatchOutcome Run(string clientRoot, Uri baseUrl, TimeSpan timeout, Action<string> log,
+            Action<int, int> progress, string runningImagePath, Action<string> status, string stateDirectory)
+        {
             if (clientRoot == null) throw new ArgumentNullException(nameof(clientRoot));
             if (baseUrl == null) throw new ArgumentNullException(nameof(baseUrl));
 
@@ -127,6 +141,31 @@ namespace CLCore.Patching
                 return outcome;
             }
 
+            clientRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(clientRoot));
+            FileStream installLock;
+            try
+            {
+                installLock = new FileStream(Path.Combine(clientRoot, InstallLockName),
+                    FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                outcome.CanLaunch = false;
+                outcome.Summary = "Could not lock the client folder for updates: " + ex.Message;
+                outcome.Message = "Close other launchers using this client folder, then try again. "
+                    + "Make sure the launcher can write to the folder.";
+                write(outcome.Summary);
+                status?.Invoke("Could not lock the client folder for updates.");
+                return outcome;
+            }
+
+            using (installLock)
+                return RunLocked(clientRoot, baseUrl, timeout, outcome, write, progress, runningImagePath, status, stateDirectory);
+        }
+
+        private static PatchOutcome RunLocked(string clientRoot, Uri baseUrl, TimeSpan timeout, PatchOutcome outcome,
+            Action<string> write, Action<int, int> progress, string runningImagePath, Action<string> status, string stateDirectory)
+        {
             // Before the fetch, so an image left by the previous launch is cleared
             // even on a run where the patch site turns out to be unreachable. It
             // could not have been deleted by the process that replaced it - that
@@ -145,13 +184,14 @@ namespace CLCore.Patching
                 using (PatchServer server = new PatchServer(baseUrl, timeout))
                 {
                     Manifest manifest;
+                    string state = stateDirectory ?? PatchLocalState.DirectoryFor(clientRoot);
 
                     try
                     {
                         status?.Invoke("Checking for updates: downloading the file list...");
-                        manifest = ManifestReader.Parse(server.GetManifestJson());
+                        manifest = server.GetValidatedManifest(state == null ? null : Path.Combine(state, "manifest.json"), write);
                     }
-                    catch (Exception ex) when (ex is IOException || ex is HttpRequestException || ex is InvalidDataException)
+                    catch (Exception ex) when (ex is IOException || ex is HttpRequestException || ex is InvalidDataException || ex is OperationCanceledException)
                     {
                         // Default LAUNCH. This says nothing about whether the game
                         // server is up - it usually means the website is
@@ -159,10 +199,15 @@ namespace CLCore.Patching
                         outcome.Summary = "Could not check for updates, launching anyway: " + ex.Message;
                         write(outcome.Summary);
                         status?.Invoke("Could not check for updates. Continuing to launch...");
+                        ReportPendingPluginReload(clientRoot, outcome, runningImagePath, write);
                         return outcome;
                     }
 
-                    write("Manifest " + manifest.Version + ", " + manifest.FileCount + " files. Hashing...");
+                    bool fullCheck = Environment.GetEnvironmentVariable(FullCheckVariable) == "1";
+                    var scanTime = Stopwatch.StartNew();
+                    var verified = new VerifiedPatchFiles(state == null ? null : Path.Combine(state, "verified-files.json"),
+                        DateTime.UtcNow, fullCheck);
+                    write("Manifest " + manifest.Version + ", " + manifest.FileCount + " files. Checking local files...");
 
                     // ---------------------------------------------------------
                     // The loader itself, before anything else. Issue #53.
@@ -171,9 +216,10 @@ namespace CLCore.Patching
                     // manifest this one cannot, so the content comparison belongs
                     // to the version that shipped with the document describing it.
                     ManifestFile loaderEntry = FindRunningImage(manifest, clientRoot, runningImagePath);
+                    var scanCounts = new PatchPlan();
 
                     status?.Invoke("Checking the launcher for updates...");
-                    if (loaderEntry != null && !MatchesOnDisk(loaderEntry, runningImagePath))
+                    if (loaderEntry != null && PatchPlanner.CheckFile(runningImagePath, loaderEntry, verified, scanCounts) != PatchReason.UpToDate)
                     {
                         if (SelfUpdate.GuardIsSet())
                         {
@@ -259,7 +305,11 @@ namespace CLCore.Patching
                             status?.Invoke("Checking file " + index + " of " + totalFiles + ": " + path);
                             checking.Restart();
                         }
-                    });
+                    }, verified, scanCounts);
+                    verified.Save();
+                    write("Local check in " + scanTime.ElapsedMilliseconds + " ms" + (fullCheck ? " (forced)" : "") +
+                        ": hashed " + plan.HashChecks + " file(s), " + Megabytes(plan.HashedBytes) +
+                        " and reused " + plan.ReusedHashes + " verified hash(es).");
 
                     write("up to date " + plan.UpToDateCount
                         + ", missing " + plan.MissingCount
@@ -300,45 +350,14 @@ namespace CLCore.Patching
                         outcome.Summary = "Client is up to date (manifest " + manifest.Version + ").";
                         write(outcome.Summary);
                         status?.Invoke("Client is up to date. Preparing to launch...");
+                        ReportPendingPluginReload(clientRoot, outcome, runningImagePath, write);
                         return outcome;
                     }
 
                     int total = downloads.Count;
-                    int done = 0;
-                    List<string> failures = new List<string>();
-                    List<string> pluginsWritten = new List<string>();
-
-                    write("Updating " + total + " file(s), " + Megabytes(bytesToDownload) + "...");
-
-                    foreach (PlannedFile file in downloads)
-                    {
-                        touchedTheInstall = true;
-
-                        try
-                        {
-                            Action<string> fileStatus = status == null ? (Action<string>)null
-                                : message => status("File " + (done + 1) + " of " + total + " - " + message);
-                            server.Download(file.Entry, clientRoot, fileStatus);
-                            outcome.ChangedAnything = true;
-                            if (IsPluginAssembly(file.Entry.Path)) pluginsWritten.Add(file.Entry.Path);
-                            write("  " + Describe(file.Reason) + " " + file.Entry.Path);
-                        }
-                        catch (Exception ex) when (ex is IOException || ex is HttpRequestException || ex is UnauthorizedAccessException)
-                        {
-                            // Named and kept, then carried on. One unreachable
-                            // file should not stop the rest from being repaired.
-                            // UnauthorizedAccessException is here because "access
-                            // denied" on one file used to escape to the outer
-                            // catch, abandon every file after it, and tell the
-                            // player only "stopped part-way through".
-                            failures.Add(file.Entry.Path);
-                            write("  FAILED " + file.Entry.Path + ": " + ex.Message);
-                            status?.Invoke("Could not update: " + file.Entry.Path);
-                        }
-
-                        done++;
-                        if (progress != null) progress(done, total);
-                    }
+                    touchedTheInstall = true;
+                    List<string> failures = DownloadContent(server, clientRoot, downloads, bytesToDownload,
+                        outcome, write, progress, status);
 
                     if (failures.Count > 0)
                     {
@@ -361,8 +380,7 @@ namespace CLCore.Patching
                     outcome.Summary = "Client updated to " + manifest.Version + " (" + total + " file(s)).";
                     write(outcome.Summary);
 
-                    if (pluginsWritten.Count > 0)
-                        RequirePluginReload(outcome, pluginsWritten, runningImagePath, write);
+                    ReportPendingPluginReload(clientRoot, outcome, runningImagePath, write);
 
                     status?.Invoke(outcome.PluginReloadRequired
                         ? "Updates installed. Restarting the launcher to reload plugins..."
@@ -397,6 +415,118 @@ namespace CLCore.Patching
                 }
 
                 return outcome;
+            }
+        }
+
+        private static List<string> DownloadContent(PatchServer server, string clientRoot, List<PlannedFile> downloads,
+            long bytesToDownload, PatchOutcome outcome, Action<string> write,
+            Action<int, int> progress, Action<string> status)
+        {
+            int total = downloads.Count;
+            int workers = Math.Min(DownloadWorkers, total);
+            int done = 0;
+            long activeBytes = 0;
+            long installedBytes = 0;
+            var failures = new List<string>();
+            var gate = new object();
+            var batchClock = Stopwatch.StartNew();
+            var reporting = Stopwatch.StartNew();
+            var totals = new DownloadMetrics();
+            write("Updating " + total + " file(s), " + Megabytes(bytesToDownload) + " with " + workers + " download worker(s)...");
+            status?.Invoke("Downloading " + total + " file(s), " + Megabytes(bytesToDownload) + "...");
+
+            void ReportStatus(string activity)
+            {
+                if (status == null || (done != total && reporting.ElapsedMilliseconds < 100)) return;
+
+                status(activity + " (" + done + " of " + total + " processed, "
+                    + Megabytes(installedBytes + activeBytes) + " / " + Megabytes(bytesToDownload) + ")");
+                reporting.Restart();
+            }
+
+            Parallel.ForEach(downloads, new ParallelOptions { MaxDegreeOfParallelism = workers, TaskScheduler = TaskScheduler.Default }, file =>
+            {
+                var entry = file.Entry;
+                var metrics = new DownloadMetrics();
+                long fileBytes = 0;
+                Action<long> fileProgress = status == null ? (Action<long>)null : received =>
+                {
+                    lock (gate)
+                    {
+                        // An interrupted attempt can restart at zero. Count each
+                        // file's byte positions once until the final outcome.
+                        long currentBytes = Math.Max(fileBytes, received);
+                        activeBytes += currentBytes - fileBytes;
+                        fileBytes = currentBytes;
+                        ReportStatus("Downloading: " + entry.Path);
+                    }
+                };
+                Action<string> fileStatus = status == null ? (Action<string>)null : activity =>
+                {
+                    lock (gate) ReportStatus(activity);
+                };
+
+                Exception failure = null;
+                try
+                {
+                    server.Download(entry, clientRoot, fileProgress, fileStatus, metrics);
+                }
+                catch (Exception ex) when (ex is IOException || ex is HttpRequestException
+                    || ex is UnauthorizedAccessException || ex is InvalidDataException)
+                {
+                    failure = ex;
+                }
+
+                lock (gate)
+                {
+                    activeBytes -= fileBytes;
+                    if (failure == null)
+                    {
+                        installedBytes += entry.Size;
+                        outcome.ChangedAnything = true;
+                        if (IsPluginAssembly(entry.Path))
+                        {
+                            // If another file fails, this process still has the old
+                            // plugin loaded on a subsequent Play.
+                            PendingPluginReloads.GetOrAdd(clientRoot,
+                                _ => new HashSet<string>(StringComparer.OrdinalIgnoreCase)).Add(entry.Path);
+                        }
+                        write("  " + Describe(file.Reason) + " " + entry.Path);
+                    }
+                    else
+                    {
+                        failures.Add(entry.Path);
+                        write("  FAILED " + entry.Path + ": " + failure.Message);
+                    }
+
+                    totals.Attempts += metrics.Attempts;
+                    totals.Http11Responses += metrics.Http11Responses;
+                    totals.Http2Responses += metrics.Http2Responses;
+                    totals.Headers += metrics.Headers;
+                    totals.TransferAndVerify += metrics.TransferAndVerify;
+                    totals.Install += metrics.Install;
+                    totals.RetryWait += metrics.RetryWait;
+                    done++;
+                    progress?.Invoke(done, total);
+                    ReportStatus(failure == null ? "Installed: " + entry.Path : "Could not update: " + entry.Path);
+                }
+            });
+
+            failures.Sort(StringComparer.Ordinal);
+            write($"Patch downloads: {total - failures.Count}/{total} installed, {installedBytes} decoded bytes installed in {batchClock.Elapsed.TotalSeconds:F2}s; "
+                + $"{totals.Attempts} request attempts ({totals.Http11Responses} HTTP/1.1, {totals.Http2Responses} HTTP/2 successful headers).");
+            write($"Combined worker time: {totals.Headers.TotalSeconds:F2}s headers, {totals.TransferAndVerify.TotalSeconds:F2}s transfer/verification, "
+                + $"{totals.Install.TotalSeconds:F2}s install, {totals.RetryWait.TotalSeconds:F2}s retry waits.");
+            return failures;
+        }
+
+        private static void ReportPendingPluginReload(string clientRoot, PatchOutcome outcome, string runningImagePath, Action<string> write)
+        {
+            if (PendingPluginReloads.TryGetValue(clientRoot, out HashSet<string> plugins))
+            {
+                var paths = new List<string>(plugins);
+                paths.Sort(StringComparer.OrdinalIgnoreCase);
+                RequirePluginReload(outcome, paths, runningImagePath, write);
             }
         }
 
@@ -508,20 +638,6 @@ namespace CLCore.Patching
             return null;
         }
 
-        /// <summary>
-        /// Whether the file at <paramref name="fullPath"/> is already what
-        /// <paramref name="entry"/> describes. Size first, then hash, for the
-        /// reason PatchPlanner gives - though at one file the saving is only ever
-        /// the 47 MB read.
-        /// </summary>
-        private static bool MatchesOnDisk(ManifestFile entry, string fullPath)
-        {
-            if (!File.Exists(fullPath)) return false;
-            if (new FileInfo(fullPath).Length != entry.Size) return false;
-
-            return string.Equals(PatchPlanner.HashFile(fullPath), entry.Sha256, StringComparison.OrdinalIgnoreCase);
-        }
-
         private static string Describe(PatchReason reason)
         {
             switch (reason)
@@ -548,7 +664,7 @@ namespace CLCore.Patching
         private static string Megabytes(long bytes)
         {
             if (bytes < 1024 * 1024)
-                return Math.Max(1, bytes / 1024) + " KB";
+                return bytes < 1024 ? bytes + " B" : bytes / 1024 + " KB";
 
             return (bytes / 1024.0 / 1024.0).ToString("F1") + " MB";
         }

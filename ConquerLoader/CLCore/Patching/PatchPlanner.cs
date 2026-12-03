@@ -35,6 +35,9 @@ namespace CLCore.Patching
         public int WrongContentCount;
 
         public long BytesToDownload;
+        internal int HashChecks;
+        internal long HashedBytes;
+        internal int ReusedHashes;
 
         public bool IsUpToDate
         {
@@ -63,13 +66,12 @@ namespace CLCore.Patching
     /// HASHES, NOT VERSIONS. A version stamp records what SHOULD be true. A file
     /// half-written by a crashed download, or hand-edited by a curious player, is
     /// exactly the case where the stamp is right and the file is wrong - and it
-    /// is a case that will happen. Hashing the layer costs a second or two and
-    /// turns "repair my install" from a support conversation into the normal code
-    /// path.
+    /// is a case that will happen. A verified file can reuse its hash only when
+    /// its disk identity and change metadata match.
     ///
     /// SIZE FIRST, THEN HASH. Size is a stat rather than a read, so the common
     /// damage - a truncated download - is caught without hashing a 7.6 MB file,
-    /// and the full hash still runs on everything that survives that test.
+    /// and a full hash verifies matching-size files without a reusable result.
     ///
     /// WRONG CONTENT AND MISSING ARE THE SAME ACTION AND DIFFERENT NEWS. Both
     /// download the file; only one of them means something on this machine
@@ -86,10 +88,16 @@ namespace CLCore.Patching
 
         public static PatchPlan Create(string clientRoot, Manifest manifest, Action<int, int, string> checking)
         {
+            return Create(clientRoot, manifest, checking, null);
+        }
+
+        internal static PatchPlan Create(string clientRoot, Manifest manifest, Action<int, int, string> checking,
+            VerifiedPatchFiles verified, PatchPlan plan = null)
+        {
             if (clientRoot == null) throw new ArgumentNullException(nameof(clientRoot));
             if (manifest == null) throw new ArgumentNullException(nameof(manifest));
 
-            PatchPlan plan = new PatchPlan();
+            if (plan == null) plan = new PatchPlan();
 
             foreach (ManifestFile entry in manifest.Files)
             {
@@ -98,24 +106,7 @@ namespace CLCore.Patching
                 // whole document, so reaching this is a bug rather than input.
                 string full = ClientPaths.Resolve(clientRoot, entry.Path);
 
-                PatchReason reason;
-
-                if (!File.Exists(full))
-                {
-                    reason = PatchReason.Missing;
-                }
-                else if (new FileInfo(full).Length != entry.Size)
-                {
-                    reason = PatchReason.WrongSize;
-                }
-                else if (!string.Equals(HashFile(full), entry.Sha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    reason = PatchReason.WrongContent;
-                }
-                else
-                {
-                    reason = PatchReason.UpToDate;
-                }
+                PatchReason reason = CheckFile(full, entry, verified, plan);
 
                 plan.Files.Add(new PlannedFile { Entry = entry, Reason = reason });
 
@@ -132,6 +123,38 @@ namespace CLCore.Patching
             }
 
             return plan;
+        }
+
+        internal static PatchReason CheckFile(string fullPath, ManifestFile entry, VerifiedPatchFiles verified, PatchPlan plan = null)
+        {
+            var file = new FileInfo(fullPath);
+            if (!file.Exists) return PatchReason.Missing;
+            if (file.Length != entry.Size) return PatchReason.WrongSize;
+
+            using (FileStream stream = file.OpenRead())
+            {
+                // Use the open file for both the cache key and the hash. An
+                // earlier metadata lookup could have seen a different file.
+                if (stream.Length != entry.Size) return PatchReason.WrongSize;
+                FileStamp stamp = verified?.Capture(stream.SafeFileHandle);
+                if (stamp != null && verified.Reuse(entry, stamp))
+                {
+                    if (plan != null) plan.ReusedHashes++;
+                    return PatchReason.UpToDate;
+                }
+
+                string digest = ToHex(SHA256.HashData(stream));
+                if (plan != null)
+                {
+                    plan.HashChecks++;
+                    plan.HashedBytes += entry.Size;
+                }
+                if (!string.Equals(digest, entry.Sha256, StringComparison.OrdinalIgnoreCase))
+                    return PatchReason.WrongContent;
+
+                verified?.Remember(entry, stamp);
+                return PatchReason.UpToDate;
+            }
         }
 
         /// <summary>

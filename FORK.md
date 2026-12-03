@@ -80,9 +80,25 @@ one at a time.
 A version stamp records what *should* be true. A file half-written by a crashed
 download, or hand-edited by a curious player, is exactly the case where the
 stamp is right and the file is wrong — and it is a case that will happen. So
-every file in the manifest is compared by size and then by SHA-256. Hashing 844
-files against the real client costs about 3.5 seconds, and it turns "repair my
-install" from a support conversation into the normal code path.
+each manifest file keeps its size and SHA-256 as the expected values. On a
+local NTFS volume, the launcher can reuse a successful hash comparison for
+seven days while the file identity, size, creation time, write time and change
+time still match. Other files fall back to SHA-256. The comparison still
+checks every manifest path, including when the manifest itself is unchanged.
+
+For an immediate full check, start the launcher with
+`CONQUERLOADER_FULL_PATCH_CHECK=1` in its environment, then press Play. In
+PowerShell, set `$env:CONQUERLOADER_FULL_PATCH_CHECK = '1'` before starting
+`.\EternalAbyss.exe`. This bypasses results from previous launches.
+
+Both patch caches live outside the client under
+`%LOCALAPPDATA%\EternalAbyss\Patch`, in a directory keyed by the install
+path. The manifest cache contacts the origin every launch and sends
+`If-None-Match` only after the origin supplies an ETag and explicitly
+allows storage. A `304` reuses the validated manifest. A response with
+`Cache-Control: no-store` is never saved. The patch log reports manifest
+fetch and parse times plus local verification time, hashed bytes and cache
+hits.
 
 The stock `CLAutoPatchPlugin` is a different design — zip packages, applied-once
 by signature — and is untouched. Nothing here replaces it.

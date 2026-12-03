@@ -218,6 +218,7 @@ namespace ConquerLoader
             }
 
             Action<int, int> reportProgress = null;
+            int lastReportedPercent = 0;
             if (context.ReportProgress != null)
             {
                 // The launch path gives plugins a 1-8 band to move a progress bar
@@ -226,18 +227,44 @@ namespace ConquerLoader
                 reportProgress = (done, total) =>
                 {
                     if (total <= 0) return;
-                    context.ReportProgress(1 + (int)(7L * done / total));
+                    int percent = 1 + (int)(7L * done / total);
+                    if (percent == lastReportedPercent) return;
+
+                    lastReportedPercent = percent;
+                    context.ReportProgress(percent);
                 };
             }
 
-            CLCore.Patching.PatchOutcome outcome = CLCore.Patching.ClientPatcher.Run(
-                context.StartupPath,
-                baseUrl,
-                CLCore.Patching.ClientPatcher.DefaultTimeout,
-                line => LogWritter.Write("[Patch] " + line),
-                reportProgress,
-                CLCore.Patching.SelfUpdate.RunningImagePath(),
-                context.ReportStatus);
+            // LogWritter saves the entire log on each write. A catch-up patch
+            // can update thousands of files, so write its detailed log in batches.
+            var patchLog = new List<string>();
+            void FlushPatchLog()
+            {
+                if (patchLog.Count == 0) return;
+                LogWritter.Write(patchLog);
+                patchLog.Clear();
+            }
+
+            CLCore.Patching.PatchOutcome outcome;
+            try
+            {
+                outcome = CLCore.Patching.ClientPatcher.Run(
+                    context.StartupPath,
+                    baseUrl,
+                    CLCore.Patching.ClientPatcher.DefaultTimeout,
+                    line =>
+                    {
+                        patchLog.Add("[Patch] " + line);
+                        if (patchLog.Count >= 128) FlushPatchLog();
+                    },
+                    reportProgress,
+                    CLCore.Patching.SelfUpdate.RunningImagePath(),
+                    context.ReportStatus);
+            }
+            finally
+            {
+                FlushPatchLog();
+            }
 
             if (outcome.RelaunchRequired)
             {
