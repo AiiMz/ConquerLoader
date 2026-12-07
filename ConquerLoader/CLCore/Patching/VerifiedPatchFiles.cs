@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -9,10 +10,14 @@ namespace CLCore.Patching
     internal sealed class VerifiedPatchFiles
     {
         private static readonly long MaxAge = TimeSpan.FromDays(7).Ticks;
+        internal static TimeSpan CheckpointInterval = TimeSpan.FromSeconds(10);
 
         private readonly string _path;
         private readonly long _now;
+        private readonly object _gate = new object();
+        private readonly System.Diagnostics.Stopwatch _sinceCheckpoint = System.Diagnostics.Stopwatch.StartNew();
         private bool _newVerification;
+        private bool _uncheckpointed;
         private readonly Dictionary<string, Verification> _previous;
         private readonly Dictionary<string, Verification> _current =
             new Dictionary<string, Verification>(StringComparer.Ordinal);
@@ -30,6 +35,11 @@ namespace CLCore.Patching
         }
 
         public bool Reuse(ManifestFile entry, FileStamp stamp)
+        {
+            lock (_gate) return ReuseLocked(entry, stamp);
+        }
+
+        private bool ReuseLocked(ManifestFile entry, FileStamp stamp)
         {
             Verification previous;
             if (stamp == null ||
@@ -51,24 +61,91 @@ namespace CLCore.Patching
         public void Remember(ManifestFile entry, FileStamp stamp)
         {
             if (stamp == null) return;
-            _newVerification = true;
-            _current[entry.Path] = new Verification
+            lock (_gate)
             {
-                Sha256 = entry.Sha256,
-                Size = entry.Size,
-                Stamp = stamp,
-                VerifiedUtcTicks = _now,
-            };
+                _newVerification = true;
+                _uncheckpointed = true;
+                _current[entry.Path] = new Verification
+                {
+                    Sha256 = entry.Sha256,
+                    Size = entry.Size,
+                    Stamp = stamp,
+                    VerifiedUtcTicks = _now,
+                };
+
+                if (_sinceCheckpoint.Elapsed >= CheckpointInterval)
+                    CheckpointLocked();
+            }
+        }
+
+        /// <summary>
+        /// Records a file the patcher has just installed. Its bytes were hashed
+        /// against the manifest while they were written, so without this the
+        /// next launch reads every freshly downloaded file a second time - after
+        /// a large patch, hundreds of megabytes for nothing.
+        ///
+        /// The stamp is read after the move into place, because the move itself
+        /// changes the NTFS change time.
+        /// </summary>
+        public void RememberInstalled(ManifestFile entry, string fullPath)
+        {
+            if (_path == null) return;
+
+            try
+            {
+                using (FileStream stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete, 1))
+                {
+                    if (stream.Length != entry.Size) return;
+                    Remember(entry, FileStamp.TryRead(stream.SafeFileHandle));
+                }
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                // Not remembering only costs the next launch a hash.
+            }
+        }
+
+        /// <summary>
+        /// Writes what has been verified so far without dropping the previous
+        /// run's entries that this run has not reached yet. A full check of the
+        /// client is minutes on a slow disk; a player who closes the launcher
+        /// partway through used to lose all of it and start again from zero on
+        /// the next launch, which on that disk meant every launch was the slow one.
+        /// </summary>
+        public void Checkpoint()
+        {
+            lock (_gate) CheckpointLocked();
+        }
+
+        private void CheckpointLocked()
+        {
+            _sinceCheckpoint.Restart();
+            if (!_uncheckpointed) return;
+            _uncheckpointed = false;
+
+            var merged = _previous == null
+                ? new Dictionary<string, Verification>(StringComparer.Ordinal)
+                : new Dictionary<string, Verification>(_previous, StringComparer.Ordinal);
+            foreach (KeyValuePair<string, Verification> pair in _current)
+                merged[pair.Key] = pair.Value;
+
+            PatchLocalState.Write(_path, merged);
         }
 
         public void Save()
         {
-            if (!_newVerification && _previous != null && _current.Count == _previous.Count) return;
+            lock (_gate)
+            {
+                if (!_newVerification && _previous != null && _current.Count == _previous.Count) return;
 
-            if (_current.Count > 0)
-                PatchLocalState.Write(_path, _current);
-            else
-                PatchLocalState.Delete(_path);
+                _uncheckpointed = false;
+                _sinceCheckpoint.Restart();
+                if (_current.Count > 0)
+                    PatchLocalState.Write(_path, _current);
+                else
+                    PatchLocalState.Delete(_path);
+            }
         }
 
         private sealed class Verification

@@ -91,6 +91,53 @@ namespace CLCore.Tests.Patching
         }
 
         [Fact]
+        public void A_check_closed_partway_keeps_both_its_progress_and_the_entries_it_had_not_reached()
+        {
+            var reached = new ManifestFile { Path = "a.dat", Size = 4, Sha256 = new string('a', 64) };
+            var notReached = new ManifestFile { Path = "b.dat", Size = 4, Sha256 = new string('b', 64) };
+            var fresh = new ManifestFile { Path = "c.dat", Size = 4, Sha256 = new string('c', 64) };
+            var stampA = new FileStamp { VolumeSerial = 1, FileIdLow = 1, Created = 1, LastWrite = 1, Changed = 1 };
+            var stampB = new FileStamp { VolumeSerial = 1, FileIdLow = 2, Created = 1, LastWrite = 1, Changed = 1 };
+            var stampC = new FileStamp { VolumeSerial = 1, FileIdLow = 3, Created = 1, LastWrite = 1, Changed = 1 };
+
+            var earlier = new VerifiedPatchFiles(Cache, Now, force: false);
+            earlier.Remember(reached, stampA);
+            earlier.Remember(notReached, stampB);
+            earlier.Save();
+
+            // The next launch reuses one entry, hashes a new file, checkpoints,
+            // and is then closed: no Save().
+            var interrupted = new VerifiedPatchFiles(Cache, Now.AddDays(1), force: false);
+            Assert.True(interrupted.Reuse(reached, stampA));
+            interrupted.Remember(fresh, stampC);
+            interrupted.Checkpoint();
+
+            var after = new VerifiedPatchFiles(Cache, Now.AddDays(2), force: false);
+            Assert.True(after.Reuse(reached, stampA));
+            Assert.True(after.Reuse(notReached, stampB));
+            Assert.True(after.Reuse(fresh, stampC));
+        }
+
+        [Fact]
+        public void A_long_check_checkpoints_on_its_own_without_waiting_for_save()
+        {
+            TimeSpan interval = VerifiedPatchFiles.CheckpointInterval;
+            VerifiedPatchFiles.CheckpointInterval = TimeSpan.Zero;
+            try
+            {
+                var entry = new ManifestFile { Path = "asset.dat", Size = 4, Sha256 = new string('a', 64) };
+                var stamp = new FileStamp { VolumeSerial = 1, FileIdLow = 2, Created = 3, LastWrite = 4, Changed = 5 };
+                new VerifiedPatchFiles(Cache, Now, force: false).Remember(entry, stamp);
+
+                Assert.True(new VerifiedPatchFiles(Cache, Now.AddDays(1), force: false).Reuse(entry, stamp));
+            }
+            finally
+            {
+                VerifiedPatchFiles.CheckpointInterval = interval;
+            }
+        }
+
+        [Fact]
         public void A_corrupt_or_unavailable_cache_falls_back_to_full_verification()
         {
             File.WriteAllText(Asset, "aaaa");

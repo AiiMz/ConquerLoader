@@ -355,8 +355,18 @@ namespace CLCore.Patching
 
                     int total = downloads.Count;
                     touchedTheInstall = true;
-                    List<string> failures = DownloadContent(server, clientRoot, downloads, bytesToDownload,
-                        outcome, write, progress, status);
+                    List<string> failures;
+                    try
+                    {
+                        failures = DownloadContent(server, clientRoot, downloads, bytesToDownload,
+                            outcome, write, progress, status, verified);
+                    }
+                    finally
+                    {
+                        // Also on failure: what did install was verified, and the
+                        // retry the player is told to run should not re-hash it.
+                        verified.Save();
+                    }
 
                     if (failures.Count > 0)
                     {
@@ -419,7 +429,7 @@ namespace CLCore.Patching
 
         private static List<string> DownloadContent(PatchServer server, string clientRoot, List<PlannedFile> downloads,
             long bytesToDownload, PatchOutcome outcome, Action<string> write,
-            Action<int, int> progress, Action<string> status)
+            Action<int, int> progress, Action<string> status, VerifiedPatchFiles verified)
         {
             int total = downloads.Count;
             int workers = Math.Min(DownloadWorkers, total);
@@ -469,6 +479,7 @@ namespace CLCore.Patching
                 try
                 {
                     server.Download(entry, clientRoot, fileProgress, fileStatus, metrics);
+                    verified?.RememberInstalled(entry, ClientPaths.Resolve(clientRoot, entry.Path));
                 }
                 catch (Exception ex) when (ex is IOException || ex is HttpRequestException
                     || ex is UnauthorizedAccessException || ex is InvalidDataException)

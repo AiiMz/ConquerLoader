@@ -149,6 +149,30 @@ namespace CLCore.Tests.Patching
         }
 
         [Fact]
+        public void Files_just_downloaded_are_not_hashed_again_on_the_next_launch()
+        {
+            string probe = Path.Combine(_root, "probe");
+            File.WriteAllText(probe, "x");
+            using (var handle = File.OpenRead(probe))
+                if (FileStamp.TryRead(handle.SafeFileHandle) == null)
+                    return; // The verified-hash cache is the optional Windows NTFS fast path.
+
+            var assets = Enumerable.Range(0, 3).ToDictionary(index => "ani/" + index + ".ani", index => "fixture " + index);
+            using var origin = new Origin(assets);
+
+            PatchOutcome first = Run(origin);
+            Assert.True(first.CanLaunch, first.Summary);
+            Assert.True(first.ChangedAnything);
+
+            var log = new List<string>();
+            PatchOutcome second = Run(origin, log.Add);
+
+            Assert.True(second.CanLaunch, second.Summary);
+            Assert.False(second.ChangedAnything);
+            Assert.Contains(log, line => line.Contains("hashed 0 file(s)") && line.Contains("reused 3 verified hash(es)"));
+        }
+
+        [Fact]
         public void Colliding_windows_destinations_do_not_start_downloads()
         {
             var assets = new Dictionary<string, string>
