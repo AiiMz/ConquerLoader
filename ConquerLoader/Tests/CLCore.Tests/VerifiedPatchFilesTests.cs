@@ -91,6 +91,53 @@ namespace CLCore.Tests.Patching
         }
 
         [Fact]
+        public void The_attribute_only_stamp_is_the_stamp_a_read_handle_records()
+        {
+            File.WriteAllText(Asset, "aaaa");
+            FileStamp recorded;
+            using (var handle = File.OpenRead(Asset))
+                recorded = FileStamp.TryRead(handle.SafeFileHandle);
+            if (recorded == null) return; // NTFS-only fast path.
+
+            FileStamp probed = FileStamp.TryReadPath(Asset, out long size);
+            Assert.NotNull(probed);
+            Assert.Equal(4, size);
+            Assert.True(probed.Matches(recorded));
+
+            Assert.Null(FileStamp.TryReadPath(Path.Combine(_root, "missing.dat"), out _));
+            Assert.Null(FileStamp.TryReadPath(_root, out _));
+
+            // A truncated file is never a cache hit, whatever its stamp says.
+            var entry = new ManifestFile { Path = "asset.dat", Size = 4, Sha256 = PatchPlanner.HashFile(Asset) };
+            var first = new VerifiedPatchFiles(Cache, Now, force: false);
+            Assert.Equal(PatchReason.UpToDate, PatchPlanner.CheckFile(Asset, entry, first));
+            first.Save();
+            Assert.True(new VerifiedPatchFiles(Cache, Now.AddDays(1), force: false).TryReuse(Asset, entry));
+            Assert.False(new VerifiedPatchFiles(Cache, Now.AddDays(1), force: false)
+                .TryReuse(Asset, new ManifestFile { Path = entry.Path, Size = 5, Sha256 = entry.Sha256 }));
+        }
+
+        [Fact]
+        public void The_in_memory_copy_never_outlives_a_cache_file_changed_on_disk()
+        {
+            var entry = new ManifestFile { Path = "asset.dat", Size = 4, Sha256 = new string('a', 64) };
+            var stamp = new FileStamp { VolumeSerial = 1, FileIdLow = 2, Created = 3, LastWrite = 4, Changed = 5 };
+            var first = new VerifiedPatchFiles(Cache, Now, force: false);
+            first.Remember(entry, stamp);
+            first.Save();
+            Assert.True(new VerifiedPatchFiles(Cache, Now.AddDays(1), force: false).Reuse(entry, stamp));
+
+            File.WriteAllText(Cache, "not JSON");
+            Assert.False(new VerifiedPatchFiles(Cache, Now.AddDays(1), force: false).Reuse(entry, stamp));
+
+            var again = new VerifiedPatchFiles(Cache, Now, force: false);
+            again.Remember(entry, stamp);
+            again.Save();
+            File.Delete(Cache);
+            Assert.False(new VerifiedPatchFiles(Cache, Now.AddDays(1), force: false).Reuse(entry, stamp));
+        }
+
+        [Fact]
         public void A_check_closed_partway_keeps_both_its_progress_and_the_entries_it_had_not_reached()
         {
             var reached = new ManifestFile { Path = "a.dat", Size = 4, Sha256 = new string('a', 64) };

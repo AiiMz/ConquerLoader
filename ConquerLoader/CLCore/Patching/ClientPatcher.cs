@@ -296,13 +296,16 @@ namespace CLCore.Patching
                         }
                     }
 
+                    status?.Invoke("Checking client files...");
                     Stopwatch checking = Stopwatch.StartNew();
+                    bool firstChecked = true;
                     PatchPlan plan = PatchPlanner.Create(clientRoot, manifest, (index, totalFiles, path) =>
                     {
-                        if (index == 1 || index == totalFiles || checking.ElapsedMilliseconds >= 100)
+                        if (firstChecked || index == totalFiles || checking.ElapsedMilliseconds >= 100)
                         {
                             status?.Invoke("Checking file " + index + " of " + totalFiles + ": " + path);
                             checking.Restart();
+                            firstChecked = false;
                         }
                     }, verified, scanCounts);
                     verified.Save();

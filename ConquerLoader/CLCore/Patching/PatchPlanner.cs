@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading.Tasks;
 
 namespace CLCore.Patching
 {
@@ -99,14 +100,46 @@ namespace CLCore.Patching
 
             if (plan == null) plan = new PatchPlan();
 
-            foreach (ManifestFile entry in manifest.Files)
+            List<ManifestFile> entries = manifest.Files;
+            var fullPaths = new string[entries.Count];
+            for (int i = 0; i < entries.Count; i++)
             {
-                checking?.Invoke(plan.Files.Count + 1, manifest.FileCount, entry.Path);
                 // Throws on anything unsafe. Validate() has already run over the
                 // whole document, so reaching this is a bug rather than input.
-                string full = ClientPaths.Resolve(clientRoot, entry.Path);
+                fullPaths[i] = ClientPaths.Resolve(clientRoot, entries[i].Path);
+            }
 
-                PatchReason reason = CheckFile(full, entry, verified, plan);
+            // THE COMMON LAUNCH IS ALL CACHE HITS, so it should cost only metadata.
+            // Opening 20k files to read their data, one at a time, cost ~3 s even
+            // with nothing hashed: a data-access open is what an antivirus
+            // filter scans. An attribute-only open is not, and on 8 threads the
+            // same 20k stamps take ~0.2 s. Anything this pass cannot vouch for
+            // goes through CheckFile below exactly as before.
+            bool[] reused = new bool[entries.Count];
+            if (verified != null && verified.CanReuse && entries.Count > 0)
+            {
+                Parallel.For(0, entries.Count,
+                    new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 1, 8) },
+                    i => reused[i] = verified.TryReuse(fullPaths[i], entries[i]));
+            }
+
+            for (int i = 0; i < entries.Count; i++)
+            {
+                ManifestFile entry = entries[i];
+
+                PatchReason reason;
+                if (reused[i])
+                {
+                    plan.ReusedHashes++;
+                    reason = PatchReason.UpToDate;
+                }
+                else
+                {
+                    // Reported only for files that are actually read, so a
+                    // launch where nothing changed does not count to 20,000.
+                    checking?.Invoke(plan.Files.Count + 1, manifest.FileCount, entry.Path);
+                    reason = CheckFile(fullPaths[i], entry, verified, plan);
+                }
 
                 plan.Files.Add(new PlannedFile { Entry = entry, Reason = reason });
 
