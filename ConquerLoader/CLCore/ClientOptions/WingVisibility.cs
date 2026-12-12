@@ -48,6 +48,9 @@ namespace CLCore.ClientOptions
     /// low three carry the refinement level in steps of ten - .009 through .129
     /// is +0 through +12 of the same pair of wings. The value names a folder
     /// under c3\effect\wing.
+    /// ini\info.ini has a separate [WingEffectInfo] table for one-shot wing
+    /// transitions. The client can play these even when the folded and spread
+    /// bindings have been hidden.
     ///
     /// A key the client looks up and does not find draws nothing, and that is
     /// already the client normal behaviour rather than an error path: wings below
@@ -65,21 +68,21 @@ namespace CLCore.ClientOptions
     /// left exactly as it is rather than guessed at.
     ///
     /// IT MUST RUN AFTER THE PATCHER. The patch step compares by hash, so it
-    /// restores this file the moment it sees the suffix. That is not a conflict
-    /// to design around: the patcher hands over the current stock file and this
-    /// re-applies the player choice to it, every launch.
+    /// restores the stock files when it sees the suffix. The launcher then
+    /// reapplies the player's choice to both files before the client starts.
     /// </summary>
     public static class WingVisibility
     {
         /// <summary>Relative to the client root, which is the loader own folder.</summary>
         public const string RelativePath = @"ini\Action3DEffect.ini";
 
+        private const string TransitionRelativePath = @"ini\info.ini";
+        private const string TransitionSection = "[WingEffectInfo]";
         private const string PartialSuffix = ".wingtoggle-part";
 
         /// <summary>
         /// Every wing effect in the file is named for the body part it hangs off
-        /// (24) and nothing else is, so this prefix selects the wing bindings and
-        /// only those - 414 of the file 11,241 lines.
+        /// (24), so this prefix selects wing bindings in the two effect tables.
         /// </summary>
         private static readonly byte[] Prefix = Encoding.ASCII.GetBytes("_p_24_wing");
 
@@ -91,8 +94,8 @@ namespace CLCore.ClientOptions
         private static readonly byte[] Marker = Encoding.ASCII.GetBytes("_hidden");
 
         /// <summary>
-        /// Brings <see cref="RelativePath"/> under <paramref name="clientRoot"/>
-        /// into line with <paramref name="hide"/>.
+        /// Applies <paramref name="hide"/> to the wing bindings under
+        /// <paramref name="clientRoot"/>. Each file is updated independently.
         ///
         /// Never throws and never asks for the launch to be stopped. Getting this
         /// wrong shows the player wings they did not want, or hides wings they
@@ -101,25 +104,41 @@ namespace CLCore.ClientOptions
         /// </summary>
         public static WingRewriteResult Apply(string clientRoot, bool hide, Action<string> log)
         {
+            WingRewriteResult result = ApplyFile(clientRoot, RelativePath, hide, log);
+            WingRewriteResult transitions = ApplyFile(clientRoot, TransitionRelativePath, hide, log, TransitionSection);
+
+            result.LinesChanged += transitions.LinesChanged;
+            result.Message += " " + transitions.Message;
+            if (transitions.Status == WingRewriteStatus.Failed ||
+                result.Status == WingRewriteStatus.FileMissing ||
+                (result.Status == WingRewriteStatus.AlreadyCorrect && transitions.Status == WingRewriteStatus.Rewritten))
+            {
+                result.Status = transitions.Status;
+            }
+
+            return result;
+        }
+
+        private static WingRewriteResult ApplyFile(string clientRoot, string relativePath, bool hide, Action<string> log, string section = null)
+        {
             WingRewriteResult result = new WingRewriteResult();
 
             try
             {
-                string path = Path.Combine(clientRoot ?? string.Empty, RelativePath);
+                string path = Path.Combine(clientRoot ?? string.Empty, relativePath);
 
                 if (!File.Exists(path))
                 {
                     result.Status = WingRewriteStatus.FileMissing;
-                    result.Message = RelativePath + " is not there, so there is nothing to hide or show.";
+                    result.Message = relativePath + " is not there, so there is nothing to hide or show.";
                     Log(log, result.Message);
                     return result;
                 }
 
                 byte[] before = File.ReadAllBytes(path);
                 int changed;
-                byte[] after = Rewrite(before, hide, out changed);
+                byte[] after = Rewrite(before, hide, section, out changed);
 
-                result.LinesChanged = changed;
 
                 if (changed == 0)
                 {
@@ -127,16 +146,17 @@ namespace CLCore.ClientOptions
                     // stock, writing it anyway would change its timestamp for no
                     // reason on every single launch.
                     result.Status = WingRewriteStatus.AlreadyCorrect;
-                    result.Message = "Wings are already " + (hide ? "hidden" : "shown") + "; left " + RelativePath + " alone.";
+                    result.Message = "Wings are already " + (hide ? "hidden" : "shown") + "; left " + relativePath + " alone.";
                     Log(log, result.Message);
                     return result;
                 }
 
                 WriteAtomically(path, after);
+                result.LinesChanged = changed;
 
                 result.Status = WingRewriteStatus.Rewritten;
                 result.Message = (hide ? "Hid " : "Restored ") + changed + " wing effect binding" +
-                    (changed == 1 ? "" : "s") + " in " + RelativePath + ".";
+                    (changed == 1 ? "" : "s") + " in " + relativePath + ".";
                 Log(log, result.Message);
                 return result;
             }
@@ -146,7 +166,7 @@ namespace CLCore.ClientOptions
                 // write is atomic, so a failure here cannot have left the client a
                 // half-written ini to parse.
                 result.Status = WingRewriteStatus.Failed;
-                result.Message = "Could not " + (hide ? "hide" : "restore") + " wings: " + ex.Message;
+                result.Message = "Could not " + (hide ? "hide" : "restore") + " wings in " + relativePath + ": " + ex.Message;
                 Log(log, result.Message);
                 return result;
             }
@@ -164,11 +184,17 @@ namespace CLCore.ClientOptions
         /// </summary>
         public static byte[] Rewrite(byte[] source, bool hide, out int linesChanged)
         {
+            return Rewrite(source, hide, null, out linesChanged);
+        }
+
+        private static byte[] Rewrite(byte[] source, bool hide, string section, out int linesChanged)
+        {
             linesChanged = 0;
             if (source == null) return new byte[0];
 
             using (MemoryStream output = new MemoryStream(source.Length + 4096))
             {
+                bool inSection = section == null;
                 int i = 0;
                 while (i < source.Length)
                 {
@@ -180,8 +206,19 @@ namespace CLCore.ClientOptions
                     int contentEnd = lineEnd;
                     if (contentEnd > i && source[contentEnd - 1] == (byte)'\r') contentEnd--;
 
+                    int lineStart = i;
+                    if (section != null)
+                    {
+                        while (lineStart < contentEnd && (source[lineStart] == (byte)' ' || source[lineStart] == (byte)'\t')) lineStart++;
+                        if (lineStart < contentEnd && source[lineStart] == (byte)'[')
+                        {
+                            string header = Encoding.ASCII.GetString(source, lineStart, contentEnd - lineStart).TrimEnd();
+                            inSection = string.Equals(header, section, StringComparison.OrdinalIgnoreCase);
+                        }
+                    }
+
                     bool wrote = false;
-                    int equals = IndexOf(source, i, contentEnd, (byte)'=');
+                    int equals = inSection ? IndexOf(source, lineStart, contentEnd, (byte)'=') : -1;
 
                     if (equals >= 0)
                     {
@@ -230,13 +267,7 @@ namespace CLCore.ClientOptions
             try
             {
                 File.WriteAllBytes(partial, content);
-
-                // File.Move has no overwrite overload on .NET Framework, so the
-                // destination goes first. The window in which the file is absent is
-                // safe here for the same reason it is in the patcher: this runs
-                // before the client is started.
-                if (File.Exists(destination)) File.Delete(destination);
-                File.Move(partial, destination);
+                File.Move(partial, destination, overwrite: true);
             }
             finally
             {

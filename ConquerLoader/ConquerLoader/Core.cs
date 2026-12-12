@@ -364,13 +364,11 @@ namespace ConquerLoader
         /// Applies the player wing preference to the client before it starts.
         ///
         /// AFTER THE PATCH STEP, ALWAYS. The patcher compares by hash, so it
-        /// restores Action3DEffect.ini the moment it sees the marker; running
-        /// this first would simply have the edit undone a second later. Running
-        /// it second means the stock file arrives and the preference is
-        /// re-applied on top, every launch, with no state kept anywhere.
+        /// restores the stock effect tables when it sees the marker. The
+        /// launcher then reapplies the preference before starting the client.
         ///
         /// IT NEVER CANCELS A LAUNCH, which is why it returns nothing. The
-        /// server is not told about this setting and does not read the file, so
+        /// server is not told about this setting and does not read the files, so
         /// the worst a failure can do is draw wings the player asked to hide, or
         /// hide wings they asked for. Neither is worth refusing to start the
         /// game over, and both are written to the log.

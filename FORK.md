@@ -293,10 +293,11 @@ still `ConquerLoader.*`, and an upstream merge still applies cleanly to them.
 
 ## Hide Wings
 
-A per-player cosmetic toggle in the Options panel. It rewrites
-`ini\Action3DEffect.ini` immediately before launch, appending `_hidden` to the
-414 lines that bind wing art so the effect names miss; unchecking it takes the
-suffix off again.
+A per-player cosmetic toggle in the Options panel. It appends `_hidden` to
+the folded and spread wing bindings in `ini\Action3DEffect.ini` and to the
+`[WingEffectInfo]` transitions in `ini\info.ini`. This suppresses the brief
+fold and unfold effects when players come into view. Turning the option off
+removes the suffix from both files before launch.
 
 **Nothing is hidden from the server, which is the point.** Wings are worn at
 equipment position 19 and carry real battle power. Every server-side attempt at
@@ -313,9 +314,9 @@ have no binding at all, which is what the item means when it says you must
 upgrade it before you will grow a pair.
 
 **It runs after the patch step, always.** The patcher compares by hash and
-restores the file the moment it sees the suffix, so running the rewrite first
+restores the files when it sees the suffix, so running the rewrite first
 would simply have it undone a second later. Running it second means the stock
-file arrives and the player's choice is re-applied on top of it, every launch,
+files arrive and the player's choice is re-applied on top, every launch,
 with no state kept anywhere.
 
 **The suffix is why there is no backup file.** The original effect name stays in
@@ -323,10 +324,8 @@ the line, so the edit is reversible from the file alone - nothing to keep in
 step, and no list of stock names to go stale when wing art is added. Both
 directions are idempotent, a line edited by hand into something unrecognisable
 is left alone rather than guessed at, and the rewrite works on bytes so the
-file's mixed line endings survive it. That last one matters more than it sounds:
-this file is LF throughout with a tail of eighteen CRLF lines, and a rewrite that
-normalised them would change its hash and make the patcher re-download it on
-every launch.
+files' original encoding and line endings survive the round trip. That keeps
+their hashes stable when the original bindings are restored.
 
 **It never cancels a launch.** The worst a failure here can do is draw wings a
 player asked to hide, or hide wings they asked for. Every outcome is written to

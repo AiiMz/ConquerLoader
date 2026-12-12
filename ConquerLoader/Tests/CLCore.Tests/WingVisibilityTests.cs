@@ -207,6 +207,37 @@ namespace CLCore.Tests.ClientOptions
         }
 
         [Fact]
+        public void Apply_hides_wing_transitions_even_when_the_main_bindings_are_already_hidden()
+        {
+            string actionPath = Path.Combine(_root, WingVisibility.RelativePath);
+            string infoPath = Path.Combine(_root, "ini", "info.ini");
+            Directory.CreateDirectory(Path.GetDirectoryName(actionPath));
+            File.WriteAllBytes(actionPath, Hide(Bytes(Sample), out _));
+
+            const string prefix = "[Unrelated]\r\nOther=_p_24_wing1_up110\r\n// \u00D5\u00DB\r\n[WingEffectInfo]\r\n";
+            const string suffix = "[WingInfo]\r\nApppExpMAx=2000000\r\n";
+            const string transitions = "204WingUp0=_p_24_wing1_up110\r\n204WingDown0=_p_24_wing1_down110\n" +
+                "205WIngOn0=_p_24_wing3_on110\r\n204Wingoff12=_p_24_wing2_off110\r\n";
+            const string hiddenTransitions = "204WingUp0=_p_24_wing1_up110_hidden\r\n204WingDown0=_p_24_wing1_down110_hidden\n" +
+                "205WIngOn0=_p_24_wing3_on110_hidden\r\n204Wingoff12=_p_24_wing2_off110_hidden\r\n";
+            byte[] original = Encoding.Latin1.GetBytes(prefix + transitions + suffix);
+            File.WriteAllBytes(infoPath, original);
+
+            WingRewriteResult hidden = WingVisibility.Apply(_root, true, null);
+            Assert.Equal(WingRewriteStatus.Rewritten, hidden.Status);
+            Assert.Equal(4, hidden.LinesChanged);
+            Assert.Equal(Encoding.Latin1.GetBytes(prefix + hiddenTransitions + suffix), File.ReadAllBytes(infoPath));
+            Assert.Equal(WingRewriteStatus.AlreadyCorrect, WingVisibility.Apply(_root, true, null).Status);
+
+            WingRewriteResult shown = WingVisibility.Apply(_root, false, null);
+            Assert.Equal(WingRewriteStatus.Rewritten, shown.Status);
+            Assert.Equal(7, shown.LinesChanged);
+            Assert.Equal(original, File.ReadAllBytes(infoPath));
+            Assert.Equal(Bytes(Sample), File.ReadAllBytes(actionPath));
+            Assert.Equal(WingRewriteStatus.AlreadyCorrect, WingVisibility.Apply(_root, false, null).Status);
+        }
+
+        [Fact]
         public void Apply_does_not_touch_a_file_that_already_agrees()
         {
             string path = Path.Combine(_root, WingVisibility.RelativePath);
