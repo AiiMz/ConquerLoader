@@ -521,6 +521,7 @@
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
 
                         <StackPanel Orientation="Horizontal"
@@ -535,7 +536,15 @@
                                        Text="ConquerLoader" />
                         </StackPanel>
 
-                        <StackPanel Grid.Column="1"
+                        <TextBlock x:Name="txtPatchVersion"
+                                   Grid.Column="1"
+                                   Margin="0,0,16,0"
+                                   VerticalAlignment="Center"
+                                   FontSize="12"
+                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   Visibility="Collapsed" />
+
+                        <StackPanel Grid.Column="2"
                                     Orientation="Horizontal"
                                     VerticalAlignment="Center"
                                     shell:WindowChrome.IsHitTestVisibleInChrome="True">

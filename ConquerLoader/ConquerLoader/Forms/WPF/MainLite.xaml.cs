@@ -43,6 +43,7 @@ namespace ConquerLoader.Forms.WPF
 
             InitializeComponent();
             ApplyStaticTexts();
+            RefreshPatchVersion();
             noty.MouseDoubleClick += NotifyIcon_MouseDoubleClick;
 
             worker.WorkerReportsProgress = true;
@@ -593,6 +594,7 @@ namespace ConquerLoader.Forms.WPF
                 ShowWarning(patchResult.Message ?? ("[" + SelectedServer.ServerName + "] Launch canceled: the client could not be updated."));
                 return;
             }
+            Dispatcher.BeginInvoke(new Action(RefreshPatchVersion));
 
             // After the patcher, never before it: the patch step compares by
             // hash and would restore the file this rewrites. See
@@ -1151,6 +1153,27 @@ namespace ConquerLoader.Forms.WPF
                 Title = "ConquerLoader";
                 txtTopBarTitle.Text = "ConquerLoader";
             }
+        }
+
+        private void RefreshPatchVersion()
+        {
+            const string key = "STR_CUR_VERSION=";
+            const string labelPrefix = key + "Eternal Abyss Patch v";
+            string label = "";
+            try
+            {
+                // Use the same installed resource as the login screen and the same root as the patcher.
+                string resourcePath = Path.Combine(WinForms.Application.StartupPath, "ini", "Cn_Res.ini");
+                string entry = File.ReadLines(resourcePath).FirstOrDefault(line =>
+                    line.StartsWith(labelPrefix, StringComparison.Ordinal));
+                if (entry != null)
+                    label = entry.Substring(key.Length).TrimEnd();
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+
+            txtPatchVersion.Text = label;
+            txtPatchVersion.Visibility = label.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
 
         private void ApplyHeaderDescription()
