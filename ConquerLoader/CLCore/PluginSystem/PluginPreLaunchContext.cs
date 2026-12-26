@@ -16,6 +16,7 @@ namespace CLCore
         public Dictionary<string, string> Values { get; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public Action<int> ReportProgress { get; set; }
         public Action<string> ReportStatus { get; set; }
+        public Action<string> ReportPatchTarget { get; set; }
         public Action<string> Log { get; set; }
     }
 }

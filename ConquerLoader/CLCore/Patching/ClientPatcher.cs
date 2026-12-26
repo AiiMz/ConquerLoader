@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
 namespace CLCore.Patching
@@ -116,11 +117,19 @@ namespace CLCore.Patching
         /// <summary>Reports player-facing patch activity independently of the log and percentage.</summary>
         public static PatchOutcome Run(string clientRoot, Uri baseUrl, TimeSpan timeout, Action<string> log, Action<int, int> progress, string runningImagePath, Action<string> status)
         {
-            return Run(clientRoot, baseUrl, timeout, log, progress, runningImagePath, status, null);
+            return Run(clientRoot, baseUrl, timeout, log, progress, runningImagePath, status, stateDirectory: null);
+        }
+
+        /// <summary>Also reports the target release number when the manifest supplies one.</summary>
+        public static PatchOutcome Run(string clientRoot, Uri baseUrl, TimeSpan timeout, Action<string> log,
+            Action<int, int> progress, string runningImagePath, Action<string> status, Action<string> reportPatchTarget)
+        {
+            return Run(clientRoot, baseUrl, timeout, log, progress, runningImagePath, status, null, reportPatchTarget);
         }
 
         internal static PatchOutcome Run(string clientRoot, Uri baseUrl, TimeSpan timeout, Action<string> log,
-            Action<int, int> progress, string runningImagePath, Action<string> status, string stateDirectory)
+            Action<int, int> progress, string runningImagePath, Action<string> status, string stateDirectory,
+            Action<string> reportPatchTarget = null)
         {
             if (clientRoot == null) throw new ArgumentNullException(nameof(clientRoot));
             if (baseUrl == null) throw new ArgumentNullException(nameof(baseUrl));
@@ -159,11 +168,13 @@ namespace CLCore.Patching
             }
 
             using (installLock)
-                return RunLocked(clientRoot, baseUrl, timeout, outcome, write, progress, runningImagePath, status, stateDirectory);
+                return RunLocked(clientRoot, baseUrl, timeout, outcome, write, progress, runningImagePath, status,
+                    stateDirectory, reportPatchTarget);
         }
 
         private static PatchOutcome RunLocked(string clientRoot, Uri baseUrl, TimeSpan timeout, PatchOutcome outcome,
-            Action<string> write, Action<int, int> progress, string runningImagePath, Action<string> status, string stateDirectory)
+            Action<string> write, Action<int, int> progress, string runningImagePath, Action<string> status,
+            string stateDirectory, Action<string> reportPatchTarget)
         {
             // Before the fetch, so an image left by the previous launch is cleared
             // even on a run where the patch site turns out to be unreachable. It
@@ -201,6 +212,10 @@ namespace CLCore.Patching
                         ReportPendingPluginReload(clientRoot, outcome, runningImagePath, write);
                         return outcome;
                     }
+
+                    string clientVersion = manifest.ClientVersion;
+                    if (reportPatchTarget != null && clientVersion != null && Regex.IsMatch(clientVersion, @"\Av[1-9][0-9]{3}\z"))
+                        reportPatchTarget(clientVersion);
 
                     bool fullCheck = Environment.GetEnvironmentVariable(FullCheckVariable) == "1";
                     var scanTime = Stopwatch.StartNew();

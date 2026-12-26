@@ -582,7 +582,8 @@ namespace ConquerLoader.Forms.WPF
                     worker.ReportProgress(safeValue);
                 },
                 Log = message => Core.LogWritter.Write("[Plugin] " + message),
-                ReportStatus = message => worker.ReportProgress(-1, message)
+                ReportStatus = message => worker.ReportProgress(-1, message),
+                ReportPatchTarget = version => Dispatcher.BeginInvoke(new Action(() => SetPatchTarget(version)))
             };
 
             // Before the plugins, because a plugin that patches or rewrites a
@@ -594,7 +595,11 @@ namespace ConquerLoader.Forms.WPF
                 ShowWarning(patchResult.Message ?? ("[" + SelectedServer.ServerName + "] Launch canceled: the client could not be updated."));
                 return;
             }
-            Dispatcher.BeginInvoke(new Action(RefreshPatchVersion));
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                SetPatchTarget(null);
+                RefreshPatchVersion();
+            }));
 
             // After the patcher, never before it: the patch step compares by
             // hash and would restore the file this rewrites. See
@@ -794,6 +799,14 @@ namespace ConquerLoader.Forms.WPF
             btnStart.Content = busy ? T("mainLaunching", "PLEASE WAIT") : T("btnStart", "ENTER");
             lstServers.IsEnabled = !busy;
             btnSettings.IsEnabled = !busy && !Core.UseEncryptedConfig;
+            if (!busy)
+                SetPatchTarget(null);
+        }
+
+        private void SetPatchTarget(string version)
+        {
+            txtPatchTarget.Text = version == null ? "" : "Target patch " + version;
+            txtPatchTarget.Visibility = version == null ? Visibility.Collapsed : Visibility.Visible;
         }
 
         private void Worker_RunWorkerCompleted(object sender, RunWorkerCompletedEventArgs e)

@@ -8,6 +8,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using CLCore.Patching;
@@ -27,6 +28,32 @@ namespace CLCore.Tests.Patching
         public void Dispose()
         {
             Directory.Delete(_root, recursive: true);
+        }
+
+        [Theory]
+        [InlineData("v1001", "v1001")]
+        [InlineData(null, null)]
+        [InlineData("v1001\nextra text", null)]
+        [InlineData(1001, null)]
+        public void Reports_the_target_version_before_downloading_when_available(object clientVersion, string expected)
+        {
+            const string path = "ini/Cn_Res.ini";
+            var assets = new Dictionary<string, string> { [path] = "fixture" };
+            using var origin = new Origin(assets, clientVersion: clientVersion);
+            var targets = new List<string>();
+
+            PatchOutcome patch = Run(origin, reportPatchTarget: version =>
+            {
+                Assert.Empty(origin.Requests);
+                targets.Add(version);
+            });
+
+            Assert.True(patch.CanLaunch, patch.Summary);
+            Assert.Equal(assets[path], File.ReadAllText(Path.Combine(_root, path)));
+            if (expected == null)
+                Assert.Empty(targets);
+            else
+                Assert.Equal(expected, Assert.Single(targets));
         }
 
         [Fact]
@@ -189,10 +216,11 @@ namespace CLCore.Tests.Patching
             Assert.Empty(origin.Requests);
         }
 
-        private PatchOutcome Run(Origin origin, Action<string> log = null, Action<int, int> progress = null, Action<string> status = null)
+        private PatchOutcome Run(Origin origin, Action<string> log = null, Action<int, int> progress = null,
+            Action<string> status = null, Action<string> reportPatchTarget = null)
         {
             return ClientPatcher.Run(_root, origin.Url, TimeSpan.FromSeconds(10), log, progress, null, status,
-                Path.Combine(_root, "patch-state"));
+                Path.Combine(_root, "patch-state"), reportPatchTarget);
         }
 
         private sealed record Reply(string Status, string Body, int? ExpectedLength = null);
@@ -210,7 +238,8 @@ namespace CLCore.Tests.Patching
             public ConcurrentDictionary<string, int> Requests { get; } = new ConcurrentDictionary<string, int>();
             public Uri Url { get; }
 
-            public Origin(Dictionary<string, string> assets, Func<string, int, CancellationToken, Task<Reply>> reply = null)
+            public Origin(Dictionary<string, string> assets, Func<string, int, CancellationToken, Task<Reply>> reply = null,
+                object clientVersion = null)
             {
                 _assets = assets;
                 _reply = reply;
@@ -224,10 +253,11 @@ namespace CLCore.Tests.Patching
                 {
                     schemaVersion = Manifest.SupportedSchemaVersion,
                     version = "download-tests",
+                    clientVersion,
                     fileCount = entries.Length,
                     totalBytes = entries.Sum(entry => entry.size),
                     files = entries,
-                });
+                }, new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull });
 
                 _listener.Start();
                 Url = new Uri("http://127.0.0.1:" + ((IPEndPoint)_listener.LocalEndpoint).Port + "/");

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace CLCore.Patching
 {
@@ -30,6 +31,13 @@ namespace CLCore.Patching
         /// </summary>
         [JsonProperty("version")]
         public string Version { get; set; }
+
+        /// <summary>The optional player-facing version of the client release.</summary>
+        [JsonIgnore]
+        public string ClientVersion => ClientVersionToken?.Type == JTokenType.String ? (string)ClientVersionToken : null;
+
+        [JsonProperty("clientVersion")]
+        private JToken ClientVersionToken { get; set; }
 
         /// <summary>
         /// Both are redundant against <see cref="Files"/>, and both are checked

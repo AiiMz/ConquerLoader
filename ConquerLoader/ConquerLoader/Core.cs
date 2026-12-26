@@ -259,7 +259,8 @@ namespace ConquerLoader
                     },
                     reportProgress,
                     CLCore.Patching.SelfUpdate.RunningImagePath(),
-                    context.ReportStatus);
+                    context.ReportStatus,
+                    context.ReportPatchTarget);
             }
             finally
             {

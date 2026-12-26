@@ -748,6 +748,13 @@
                                     BorderThickness="1"
                                     CornerRadius="24">
                                         <StackPanel>
+                                            <TextBlock x:Name="txtPatchTarget"
+                                               Margin="0,0,0,10"
+                                               HorizontalAlignment="Center"
+                                               FontSize="13"
+                                               FontWeight="SemiBold"
+                                               Foreground="{StaticResource TextSecondaryBrush}"
+                                               Visibility="Collapsed" />
                                             <ProgressBar x:Name="pBar"
                                                  Height="16"
                                                  Minimum="0"
