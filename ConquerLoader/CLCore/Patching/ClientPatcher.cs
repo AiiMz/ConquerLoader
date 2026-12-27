@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
 namespace CLCore.Patching
@@ -214,7 +213,7 @@ namespace CLCore.Patching
                     }
 
                     string clientVersion = manifest.ClientVersion;
-                    if (reportPatchTarget != null && clientVersion != null && Regex.IsMatch(clientVersion, @"\Av[1-9][0-9]{3}\z"))
+                    if (reportPatchTarget != null && InstalledClientPatch.IsNumberedVersion(clientVersion))
                         reportPatchTarget(clientVersion);
 
                     bool fullCheck = Environment.GetEnvironmentVariable(FullCheckVariable) == "1";

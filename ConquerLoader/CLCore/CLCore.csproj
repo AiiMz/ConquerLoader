@@ -29,6 +29,7 @@
     <Compile Include="Patching\ClientPatcher.cs" />
     <Compile Include="Patching\ClientPaths.cs" />
     <Compile Include="Patching\FileInstaller.cs" />
+    <Compile Include="Patching\InstalledClientPatch.cs" />
     <Compile Include="Patching\LegacyLauncher.cs" />
     <Compile Include="Patching\Manifest.cs" />
     <Compile Include="Patching\ManifestReader.cs" />

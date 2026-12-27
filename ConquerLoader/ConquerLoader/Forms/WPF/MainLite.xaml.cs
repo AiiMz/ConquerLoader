@@ -1,6 +1,7 @@
 using CLCore;
 using CLCore.ClientOptions;
 using CLCore.Models;
+using CLCore.Patching;
 using ConquerLoader.Models;
 using System;
 using System.Collections.Generic;
@@ -477,11 +478,6 @@ namespace ConquerLoader.Forms.WPF
             }
         }
 
-        private void RebuildServerDat()
-        {
-            new ServersDatGenerator(LoaderConfig.Servers);
-        }
-
         private void Worker_DoWork(object sender, DoWorkEventArgs e)
         {
             Core.LogWritter.Write("Launching " + SelectedServer.ExecutableName + "...");
@@ -489,16 +485,13 @@ namespace ConquerLoader.Forms.WPF
             string workingDir = Path.GetDirectoryName(pathToConquerExe);
             bool noUseDX8DX9 = true;
             bool useDecryptedServerDat = true;
+            bool useRawServerDat = SelectedServer.ServerVersion >= Constants.MinVersionUseRAWServerDat
+                && SelectedServer.ServerVersion <= Constants.MaxVersionUseRAWServerDat;
+            bool rebuildServerDat = useRawServerDat;
             bool alreadyUsingLoader = Process.GetProcessesByName(Process.GetCurrentProcess().ProcessName).Length > 1;
             if (alreadyUsingLoader) Core.LogWritter.Write("Detected already using ConquerLoader.");
 
             GenerateRequiredDLL();
-
-            if (SelectedServer.ServerVersion >= Constants.MinVersionUseRAWServerDat && SelectedServer.ServerVersion <= Constants.MaxVersionUseRAWServerDat)
-            {
-                Core.LogWritter.Write("Using Custom Server.dat (New Raw Mode, Better performance)...");
-                RebuildServerDat();
-            }
 
             if (!File.Exists(pathToConquerExe))
             {
@@ -506,7 +499,7 @@ namespace ConquerLoader.Forms.WPF
                 return;
             }
 
-            if (SelectedServer.ServerVersion >= Constants.MinVersionUseRAWServerDat && SelectedServer.ServerVersion <= Constants.MaxVersionUseRAWServerDat && !CustomDLLs)
+            if (useRawServerDat && !CustomDLLs)
             {
                 bool hookCreated = SafeIO.TryWriteAllBytes(Path.Combine(workingDir, HookDLL), Properties.Resources.COServerDat);
                 Core.LogWritter.Write("Generating required files for use Custom Server.dat... Hook Created: " + hookCreated + " [" + Path.Combine(workingDir, HookDLL) + "]");
@@ -528,7 +521,6 @@ namespace ConquerLoader.Forms.WPF
                     if (!alreadyUsingLoader) File.Copy(Path.Combine(WinForms.Application.StartupPath, LegacyHookINI), outputCopyDll);
                     if (SelectedServer.ServerVersion >= 6371 && SelectedServer.ServerVersion <= Constants.MaxVersionUseRAWServerDat)
                     {
-                        RebuildServerDat();
                         SafeIO.TryWriteAllBytes(Path.Combine(workingDir, "TQAnp.dll"), Properties.Resources.TQAnp, ex => Core.LogWritter.Write(ex.ToString()));
                     }
                 }
@@ -547,7 +539,7 @@ namespace ConquerLoader.Forms.WPF
                     File.Copy(Path.Combine(WinForms.Application.StartupPath, LegacyHookINI), outputCopyDll);
                     if (SelectedServer.ServerVersion >= 6600)
                     {
-                        RebuildServerDat();
+                        rebuildServerDat = true;
                         SafeIO.TryWriteAllBytes(Path.Combine(workingDir, "TQAnp.dll"), Properties.Resources.TQAnp, ex => Core.LogWritter.Write(ex.ToString()));
                     }
                 }
@@ -559,7 +551,7 @@ namespace ConquerLoader.Forms.WPF
                 Core.LogWritter.Write("Generating COFlashFixer.dll...");
                 bool createdFlashFix = SafeIO.TryWriteAllBytes(Path.Combine(workingDir, "COFlashFixer.dll"), Properties.Resources.COFlashFixer_DLL);
                 Core.LogWritter.Write("Generating COFlashFixer.dll... [" + (createdFlashFix ? "Created" : "Failed") + "]");
-                RebuildServerDat();
+                rebuildServerDat = true;
             }
 
             PluginPreLaunchContext preLaunchContext = new PluginPreLaunchContext
@@ -600,6 +592,9 @@ namespace ConquerLoader.Forms.WPF
                 SetPatchTarget(null);
                 RefreshPatchVersion();
             }));
+            if (rebuildServerDat)
+                new ServersDatGenerator(LoaderConfig.Servers, InstalledClientPatch.ReadLabel(preLaunchContext.StartupPath),
+                    SelectedServer.PatchManifestUrl);
 
             // After the patcher, never before it: the patch step compares by
             // hash and would restore the file this rewrites. See
@@ -1170,23 +1165,9 @@ namespace ConquerLoader.Forms.WPF
 
         private void RefreshPatchVersion()
         {
-            const string key = "STR_CUR_VERSION=";
-            const string labelPrefix = key + "Eternal Abyss Patch v";
-            string label = "";
-            try
-            {
-                // Use the same installed resource as the login screen and the same root as the patcher.
-                string resourcePath = Path.Combine(WinForms.Application.StartupPath, "ini", "Cn_Res.ini");
-                string entry = File.ReadLines(resourcePath).FirstOrDefault(line =>
-                    line.StartsWith(labelPrefix, StringComparison.Ordinal));
-                if (entry != null)
-                    label = entry.Substring(key.Length).TrimEnd();
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-
-            txtPatchVersion.Text = label;
-            txtPatchVersion.Visibility = label.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            string label = InstalledClientPatch.ReadLabel(WinForms.Application.StartupPath);
+            txtPatchVersion.Text = label ?? "";
+            txtPatchVersion.Visibility = label == null ? Visibility.Collapsed : Visibility.Visible;
         }
 
         private void ApplyHeaderDescription()

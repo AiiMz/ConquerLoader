@@ -1,6 +1,7 @@
 ﻿using CLCore;
 using CLCore.ClientOptions;
 using CLCore.Models;
+using CLCore.Patching;
 using ConquerLoader.Models;
 using MetroFramework.Controls;
 using System;
@@ -377,11 +378,6 @@ namespace ConquerLoader.Forms
             }
         }
 
-        private void RebuildServerDat()
-        {
-            new ServersDatGenerator(LoaderConfig.Servers);
-        }
-
         private void Worker_DoWork(object sender, System.ComponentModel.DoWorkEventArgs e)
         {
             // Do start conquer and inject
@@ -390,20 +386,18 @@ namespace ConquerLoader.Forms
             string WorkingDir = Path.GetDirectoryName(PathToConquerExe);
             bool NoUseDX8_DX9 = true;
             bool UseDecryptedServerDat = true;
+            bool useRawServerDat = SelectedServer.ServerVersion >= Constants.MinVersionUseRAWServerDat
+                && SelectedServer.ServerVersion <= Constants.MaxVersionUseRAWServerDat;
+            bool rebuildServerDat = useRawServerDat;
             bool AlreadyUsingLoader = Process.GetProcessesByName(Process.GetCurrentProcess().ProcessName).Length > 1;
             if (AlreadyUsingLoader)
             {
                 Core.LogWritter.Write("Detected already using ConquerLoader.");
             }
             GenerateRequiredDLL();
-            if (SelectedServer.ServerVersion >= Constants.MinVersionUseRAWServerDat && SelectedServer.ServerVersion <= Constants.MaxVersionUseRAWServerDat)
-            {
-                Core.LogWritter.Write("Using Custom Server.dat (New Raw Mode, Better performance)...");
-                RebuildServerDat();
-            }
             if (File.Exists(PathToConquerExe))
             {
-                if (SelectedServer.ServerVersion >= Constants.MinVersionUseRAWServerDat && SelectedServer.ServerVersion <= Constants.MaxVersionUseRAWServerDat && !CustomDLLs)
+                if (useRawServerDat && !CustomDLLs)
                 {
                     bool HookCreated = SafeIO.TryWriteAllBytes(Path.Combine(WorkingDir, HookDLL), Properties.Resources.COServerDat); // 5095 - 5716
                     Core.LogWritter.Write($"Generating required files for use Custom Server.dat... Hook Created: {HookCreated} [{Path.Combine(WorkingDir, HookDLL)}]");
@@ -429,7 +423,6 @@ namespace ConquerLoader.Forms
                         }
                         if (SelectedServer.ServerVersion >= 6371 && SelectedServer.ServerVersion <= Constants.MaxVersionUseRAWServerDat)
                         {
-                            RebuildServerDat();
                             SafeIO.TryWriteAllBytes(Path.Combine(WorkingDir, "TQAnp.dll"), Properties.Resources.TQAnp, ex => Core.LogWritter.Write(ex.ToString()));
                         }
                     }
@@ -452,7 +445,7 @@ namespace ConquerLoader.Forms
                             File.Copy(Path.Combine(Application.StartupPath, LegacyHookINI), OutputCopyDll);
                             if (SelectedServer.ServerVersion >= 6600)
                             {
-                                RebuildServerDat();
+                                rebuildServerDat = true;
                                 SafeIO.TryWriteAllBytes(Path.Combine(WorkingDir, "TQAnp.dll"), Properties.Resources.TQAnp, ex => Core.LogWritter.Write(ex.ToString()));
                             }
                         }
@@ -464,7 +457,7 @@ namespace ConquerLoader.Forms
                     Core.LogWritter.Write("Generating COFlashFixer.dll...");
                     bool createdFlashFix = SafeIO.TryWriteAllBytes(Path.Combine(WorkingDir, "COFlashFixer.dll"), Properties.Resources.COFlashFixer_DLL); // Fix for flash
                     Core.LogWritter.Write($"Generating COFlashFixer.dll... [{(createdFlashFix ? "Created" : "Failed")}]");
-                    RebuildServerDat();
+                    rebuildServerDat = true;
                 }
                 PluginPreLaunchContext preLaunchContext = new PluginPreLaunchContext()
                 {
@@ -496,6 +489,9 @@ namespace ConquerLoader.Forms
                     MetroFramework.MetroMessageBox.Show(this, patchResult.Message ?? $"[{SelectedServer.ServerName}] Launch canceled: the client could not be updated.", this.ProductName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
+                if (rebuildServerDat)
+                    new ServersDatGenerator(LoaderConfig.Servers, InstalledClientPatch.ReadLabel(preLaunchContext.StartupPath),
+                        SelectedServer.PatchManifestUrl);
 
                 // After the patcher, never before it: the patch step compares by
                 // hash and would restore the file this rewrites. See
