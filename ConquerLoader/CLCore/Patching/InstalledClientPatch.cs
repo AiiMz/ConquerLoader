@@ -1,7 +1,10 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using CLCore.Models;
 
 namespace CLCore.Patching
 {
@@ -9,6 +12,7 @@ namespace CLCore.Patching
     {
         private const string ResourceKey = "STR_CUR_VERSION=";
         private const string LabelPrefix = "Eternal Abyss Patch ";
+        internal const string LoginPatchEnvironment = "ETERNALABYSS_LOGIN_PATCH";
 
         public static string ReadLabel(string clientRoot)
         {
@@ -28,15 +32,26 @@ namespace CLCore.Patching
             return version != null && Regex.IsMatch(version, @"\Av[1-9][0-9]{3}\z");
         }
 
-        public static string LoginServerName(string name, string installedLabel)
+        public static void ConfigureLogin(ProcessStartInfo client, string clientRoot, ServerConfiguration selectedServer,
+            IEnumerable<ServerConfiguration> servers)
         {
-            if (string.IsNullOrEmpty(name) || installedLabel == null ||
-                !installedLabel.StartsWith(LabelPrefix, StringComparison.Ordinal))
-                return name;
+            // Each client keeps the version and channel that were selected for its own launch.
+            client.Environment.Remove(LoginPatchEnvironment);
+            if (selectedServer.ServerVersion != 6300 || string.IsNullOrWhiteSpace(selectedServer.PatchManifestUrl))
+                return;
 
-            string version = installedLabel.Substring(LabelPrefix.Length);
-            // The client copies only the first 16 bytes into the login packet.
-            return IsNumberedVersion(version) ? "EA-" + version + "-" + name : name;
+            string version = ReadLabel(clientRoot)?.Substring(LabelPrefix.Length);
+            if (!IsNumberedVersion(version))
+                return;
+
+            var names = servers.Where(server => server.ServerVersion == 6300 &&
+                    string.Equals(server.PatchManifestUrl, selectedServer.PatchManifestUrl, StringComparison.Ordinal))
+                .Select(server => server.ServerName)
+                .Where(name => !string.IsNullOrEmpty(name) && name.IndexOf('\n') < 0 && name.IndexOf('\0') < 0)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            if (names.Length != 0)
+                client.Environment[LoginPatchEnvironment] = version + "\n" + string.Join("\n", names);
         }
     }
 }

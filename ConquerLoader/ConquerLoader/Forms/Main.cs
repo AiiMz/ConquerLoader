@@ -490,8 +490,7 @@ namespace ConquerLoader.Forms
                     return;
                 }
                 if (rebuildServerDat)
-                    new ServersDatGenerator(LoaderConfig.Servers, InstalledClientPatch.ReadLabel(preLaunchContext.StartupPath),
-                        SelectedServer.PatchManifestUrl);
+                    new ServersDatGenerator(LoaderConfig.Servers);
 
                 // After the patcher, never before it: the patch step compares by
                 // hash and would restore the file this rewrites. See
@@ -504,7 +503,14 @@ namespace ConquerLoader.Forms
                     MetroFramework.MetroMessageBox.Show(this, preLaunchResult.Message ?? $"[{SelectedServer.ServerName}] Launch canceled by plugin.", this.ProductName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
-                Process conquerProc = Process.Start(new ProcessStartInfo() { FileName = PathToConquerExe, WorkingDirectory = WorkingDir, Arguments = "blacknull" });
+                var clientStartInfo = new ProcessStartInfo
+                {
+                    FileName = PathToConquerExe,
+                    WorkingDirectory = WorkingDir,
+                    Arguments = "blacknull"
+                };
+                InstalledClientPatch.ConfigureLogin(clientStartInfo, preLaunchContext.StartupPath, SelectedServer, LoaderConfig.Servers);
+                Process conquerProc = Process.Start(clientStartInfo);
                 if (conquerProc != null)
                 {
                     Core.LogWritter.Write("Process launched!");

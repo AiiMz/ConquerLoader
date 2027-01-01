@@ -1,6 +1,5 @@
 ﻿using CLCore;
 using CLCore.Models;
-using CLCore.Patching;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -23,11 +22,6 @@ namespace ConquerLoader.Models
         private ServerConfiguration SelectedServer { get; set; }
 
         public ServersDatGenerator(BindingList<ServerConfiguration> Servers)
-            : this(Servers, null, null)
-        {
-        }
-
-        internal ServersDatGenerator(BindingList<ServerConfiguration> Servers, string installedPatchLabel, string patchManifestUrl)
         {
             try
             {
@@ -115,12 +109,9 @@ namespace ConquerLoader.Models
                             rowElement.Add(new XElement("field",
                                 new XAttribute("name", "id"), (GroupId - 1) + (initialId.ToString().PadLeft(2, '0'))
                             )); ;
-                            string loginName = serv.ServerVersion == 6300 && !string.IsNullOrWhiteSpace(patchManifestUrl)
-                                && string.Equals(serv.PatchManifestUrl, patchManifestUrl, StringComparison.Ordinal)
-                                ? InstalledClientPatch.LoginServerName(serv.ServerName, installedPatchLabel)
-                                : serv.ServerName;
+                            // The 6300 client uses ServerName to locate its per-character settings.
                             rowElement.Add(new XElement("field",
-                                 new XAttribute("name", "ServerName"), loginName
+                                 new XAttribute("name", "ServerName"), serv.ServerName
                             ));
                             rowElement.Add(new XElement("field",
                                  new XAttribute("name", "ServerIP"), ResolveToIPv4(serv.LoginHost)

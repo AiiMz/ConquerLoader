@@ -1,6 +1,7 @@
 // ConquerCiperrHook.cpp : Defines the exported functions for the DLL application.
 
 #include "stdafx.h"
+#include "ClientPatchLogin.h"
 #include "hook.h"
 #include <iostream>
 #include "LegacyCipher.h"
@@ -205,6 +206,7 @@ void csv3_init(HMODULE hModule)
 	//flash.Hook();
 	FpsLimiter_Install(read_ini_int("MAX_FPS", 0), read_ini_int("FPS_DEBUG", 0) != 0);
 	ScreenMode_Install(read_ini_int("FULLSCREEN", 0) != 0, read_ini_int("SCREEN_WIDTH", 0), read_ini_int("SCREEN_HEIGHT", 0));
+	ClientPatchLogin_Install();
 	memset(szPassword, 0, 32);
 	signout_flag_init();
 	CreateHook32(lib_func("msvcr90.dll", "_snprintf"), csv3_snprintf, &snprintf_stub);

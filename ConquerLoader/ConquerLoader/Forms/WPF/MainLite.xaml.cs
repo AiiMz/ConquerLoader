@@ -593,8 +593,7 @@ namespace ConquerLoader.Forms.WPF
                 RefreshPatchVersion();
             }));
             if (rebuildServerDat)
-                new ServersDatGenerator(LoaderConfig.Servers, InstalledClientPatch.ReadLabel(preLaunchContext.StartupPath),
-                    SelectedServer.PatchManifestUrl);
+                new ServersDatGenerator(LoaderConfig.Servers);
 
             // After the patcher, never before it: the patch step compares by
             // hash and would restore the file this rewrites. See
@@ -610,12 +609,14 @@ namespace ConquerLoader.Forms.WPF
             }
 
             worker.ReportProgress(-1, T("mainStartingClient", "Starting the game client..."));
-            Process conquerProc = Process.Start(new ProcessStartInfo
+            var clientStartInfo = new ProcessStartInfo
             {
                 FileName = pathToConquerExe,
                 WorkingDirectory = workingDir,
                 Arguments = "blacknull"
-            });
+            };
+            InstalledClientPatch.ConfigureLogin(clientStartInfo, preLaunchContext.StartupPath, SelectedServer, LoaderConfig.Servers);
+            Process conquerProc = Process.Start(clientStartInfo);
 
             if (conquerProc == null)
             {
